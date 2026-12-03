@@ -19,7 +19,9 @@ and this project adheres to
   written is reported instead of stalling startup once per credential
   entry. A failed write of the cached auth requirement is logged and
   skipped, since that cache only feeds the `list` command and must not
-  take every downstream server down with it.
+  take every downstream server down with it. The refresh also runs
+  without gating the catalog, so a credentials lock held by another
+  process no longer delays the host's first `tools/list`.
 
 ## [v4.0.2] - 2026-11-10
 

@@ -234,6 +234,7 @@ async function acquireLock(
   // holder was there, so a following EPERM is most likely its delete.
   let ambiguousSince = 0;
   let lastRefusal: (NodeJS.ErrnoException & { code: string }) | undefined;
+  let reclaimRefusal: (NodeJS.ErrnoException & { code: string }) | undefined;
 
   for (;;) {
     const token = randomUUID();
@@ -249,11 +250,12 @@ async function acquireLock(
     }
 
     if (Date.now() >= deadline) {
-      throw lockTimeoutError(timeoutMs, lockPath, lastRefusal);
+      throw lockTimeoutError(timeoutMs, lockPath, reclaimRefusal ?? lastRefusal);
     }
 
+    reclaimRefusal = undefined;
     if (await isStale(lockPath, staleMs)) {
-      lastRefusal = (await reclaimStaleLock(lockPath, token)) ?? lastRefusal;
+      reclaimRefusal = await reclaimStaleLock(lockPath, token);
     }
 
     // Every failed attempt waits, so no branch can spin on a refusal.

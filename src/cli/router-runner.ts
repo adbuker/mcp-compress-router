@@ -180,9 +180,12 @@ function createCatalogState(
 }
 
 /**
- * Kicks off the downstream connect phase (including the OAuth
- * auth-requirement refresh) without awaiting it. Both phases run in
- * parallel, each bounded by per-operation timeouts.
+ * Kicks off the downstream connect phase and returns as soon as the
+ * downstream servers are connected. The OAuth auth-requirement refresh
+ * runs alongside them but does not gate the result: it only refreshes
+ * the `list` command's status cache, so a credential write that waits
+ * for a lock held elsewhere must not delay the host's first tools/list.
+ * Its failure is logged, never fatal.
  */
 function launchConnectPhase(
   servers: DownstreamServerConfig[],
@@ -192,17 +195,16 @@ function launchConnectPhase(
   logger: Logger,
 ): Promise<DiscoveredServerData[]> {
   return (async (): Promise<DiscoveredServerData[]> => {
-    const [authRefresh, connectResult] = await Promise.allSettled([
-      persistAuthRequirements(resolved, servers, logger),
-      connectAllServers(servers, resolved, logger, connections, coordinator),
-    ]);
-    if (connectResult.status === 'rejected') {
-      throw connectResult.reason;
-    }
-    if (authRefresh.status === 'rejected') {
-      throw authRefresh.reason;
-    }
-    return connectResult.value;
+    const authRefresh = persistAuthRequirements(resolved, servers, logger).catch((err: unknown) => {
+      logger.warn('Failed to refresh the auth-requirement cache', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+    const discovered = await connectAllServers(servers, resolved, logger, connections, coordinator);
+    // Keep the background refresh observed: a rejection after this point
+    // must not surface as an unhandled rejection.
+    void authRefresh;
+    return discovered;
   })();
 }
 

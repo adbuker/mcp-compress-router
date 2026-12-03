@@ -95,6 +95,21 @@ describe('withFileLock transient failures', () => {
     expect(renameMock.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
+  it('names the reclaim refusal in the timeout error', async () => {
+    // A stale lock that cannot be renamed away (a scanner holds it) must
+    // not end as an anonymous timeout: the real errno explains it.
+    await writeStaleLock();
+    vi.mocked(fs.rename).mockRejectedValue(nodeError('EBUSY', 'rename'));
+
+    await expect(
+      withFileLock(lockPath, async () => 'never', {
+        timeoutMs: 300,
+        staleMs: 100,
+        retryDelayMs: 5,
+      }),
+    ).rejects.toThrow(/EBUSY/);
+  });
+
   it('fails with the real error when an ambiguous refusal outlives the settle window', async () => {
     // A directory that cannot be written refuses every create with
     // EACCES; the waiter must surface that error quickly instead of
