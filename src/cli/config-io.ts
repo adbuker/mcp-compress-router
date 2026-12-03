@@ -2,17 +2,13 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Logger } from '../utils/logger.js';
 import type { CredentialsStore, ServerTimeoutInput, StoredCredentials } from '../utils/types.js';
-import { atomicWriteFile, parseJsonc, withFileLock, type FileLockOptions } from '../utils/index.js';
-
-/**
- * Type guard for Node.js system errors that carry a `code` property.
- *
- * @param err - The error to inspect.
- * @returns True if the error has a string `code` property (e.g., 'ENOENT').
- */
-function isNodeError(err: unknown): err is NodeJS.ErrnoException {
-  return err instanceof Error && typeof (err as NodeJS.ErrnoException).code === 'string';
-}
+import {
+  atomicWriteFile,
+  isNodeError,
+  parseJsonc,
+  withFileLock,
+  type FileLockOptions,
+} from '../utils/index.js';
 
 /**
  * Derives the credentials.json path from the config path.

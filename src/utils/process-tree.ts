@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { sleep } from './fs-retry.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -145,7 +146,7 @@ function isAlive(pid: number): boolean {
 async function waitForExit(pids: number[], timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline && pids.some(isAlive)) {
-    await delay(POLL_INTERVAL_MS);
+    await sleep(POLL_INTERVAL_MS);
   }
 }
 
@@ -162,15 +163,4 @@ async function taskkillTree(pid: number): Promise<void> {
     // taskkill is unavailable or the process is already gone.
   }
   signalProcesses([pid], 'SIGKILL');
-}
-
-/**
- * Promise that resolves after `ms` milliseconds.
- *
- * @param ms - Delay in milliseconds.
- */
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 }

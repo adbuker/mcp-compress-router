@@ -1,6 +1,6 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { atomicWriteFile, type ToolDescriptor } from '../utils/index.js';
+import { atomicWriteFile, isNodeError, type ToolDescriptor } from '../utils/index.js';
 
 /**
  * Shape of a single server's cached tool entry in `tools-cache.json`.
@@ -66,13 +66,6 @@ function serializeCacheWrite<T>(cachePath: string, task: () => Promise<T>): Prom
     ),
   );
   return result;
-}
-
-/**
- * Type guard for Node.js system errors that carry a `code` property.
- */
-function isNodeError(err: unknown): err is NodeJS.ErrnoException {
-  return err instanceof Error && typeof (err as NodeJS.ErrnoException).code === 'string';
 }
 
 /**

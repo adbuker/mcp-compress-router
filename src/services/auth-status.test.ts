@@ -293,9 +293,11 @@ describe('persistAuthRequirements', () => {
     expect(store['auth-fixture']?.serverUrl).toBe(authFixture.url + '/');
   });
 
-  it('does not throw when the credentials store cannot be written', async () => {
-    // A directory in place of credentials.json makes every store access
-    // fail; the cache refresh must log it and let startup continue.
+  it('does not throw when the credentials store is unavailable', async () => {
+    // The cache refresh is best-effort: it logs the failure and returns.
+    // A store that cannot be read is still fatal when the OAuth provider
+    // reads it during connect - that path is covered by the connect
+    // tests, not here.
     await fs.mkdir(path.join(tmpDir, 'credentials.json'));
 
     const messages: string[] = [];

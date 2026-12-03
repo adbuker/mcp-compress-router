@@ -139,14 +139,81 @@ function trackAmbiguousRefusal(
 }
 
 /**
+ * Creates the lock file and writes this holder's token into it.
+ *
+ * @param lockPath - Absolute path of the lock file.
+ * @param token - This holder's unique token.
+ * @throws The OS error when the file already exists or is unavailable.
+ */
+async function createLockFile(lockPath: string, token: string): Promise<void> {
+  const handle = await fs.open(lockPath, 'wx', 0o600);
+  try {
+    await handle.writeFile(`${process.pid} ${Date.now()} ${token}\n`);
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Reclaims a stale lock file by renaming it away, then deleting the
+ * renamed copy.
+ *
+ * @param lockPath - Absolute path of the lock file.
+ * @param token - This holder's unique token, used in the reclaim path.
+ * @returns The transient error that stopped the reclaim, or undefined
+ *   when the stale lock was removed or another waiter had already won.
+ * @throws A non-transient rename error.
+ */
+async function reclaimStaleLock(
+  lockPath: string,
+  token: string,
+): Promise<(NodeJS.ErrnoException & { code: string }) | undefined> {
+  const reclaimPath = `${lockPath}.reclaim-${token}`;
+  try {
+    await fs.rename(lockPath, reclaimPath);
+  } catch (err) {
+    if (isNodeError(err) && err.code === 'ENOENT') {
+      // Another waiter reclaimed the stale lock first.
+      return undefined;
+    }
+    if (isNodeError(err) && CONTENTION_ERROR_CODES.has(err.code)) {
+      return err;
+    }
+    throw err;
+  }
+  await fs.unlink(reclaimPath).catch(() => {});
+  return undefined;
+}
+
+/**
+ * Builds the error thrown when the lock cannot be taken in time. The
+ * last real refusal is named when it is not a plain contention, so a
+ * permission problem is not reported as an anonymous timeout.
+ *
+ * @param timeoutMs - The budget that was spent.
+ * @param lockPath - Absolute path of the lock file.
+ * @param refusal - The last refusal seen, if any.
+ * @returns The error to throw.
+ */
+function lockTimeoutError(
+  timeoutMs: number,
+  lockPath: string,
+  refusal: (NodeJS.ErrnoException & { code: string }) | undefined,
+): Error {
+  const reason = refusal && refusal.code !== 'EEXIST' ? ` (last error: ${refusal.code})` : '';
+  return new Error(`Timed out after ${timeoutMs}ms waiting for lock: ${lockPath}${reason}`);
+}
+
+/**
  * Creates the lock file, retrying with jittered delays until the timeout
  * elapses. A create that the OS refuses because the lock is taken or
  * mid-deletion (EEXIST, or EPERM/EACCES/EBUSY on Windows) is retried the
  * same way. An existing lock whose mtime is older than `staleMs` is
- * reclaimed and retried immediately: the stale file is atomically
- * renamed to a unique per-attempt path before removal, so when several
- * waiters observe the same abandoned lock exactly one rename succeeds
- * and the losers retry without touching a freshly created lock.
+ * reclaimed and retried: the stale file is atomically renamed to a
+ * unique per-attempt path before removal, so when several waiters
+ * observe the same abandoned lock exactly one rename succeeds and the
+ * losers retry without touching a freshly created lock. Every failed
+ * attempt waits before the next one, so no branch can spin.
  *
  * @param lockPath - Absolute path of the lock file.
  * @param timeoutMs - Overall acquisition deadline.
@@ -166,53 +233,30 @@ async function acquireLock(
   // AMBIGUOUS_ERROR_RETRY_MS). A real EEXIST contention resets it: the
   // holder was there, so a following EPERM is most likely its delete.
   let ambiguousSince = 0;
+  let lastRefusal: (NodeJS.ErrnoException & { code: string }) | undefined;
 
   for (;;) {
     const token = randomUUID();
     try {
-      const handle = await fs.open(lockPath, 'wx', 0o600);
-      try {
-        await handle.writeFile(`${process.pid} ${Date.now()} ${token}\n`);
-      } finally {
-        await handle.close();
-      }
+      await createLockFile(lockPath, token);
       return token;
     } catch (err) {
       if (!isNodeError(err) || !CONTENTION_ERROR_CODES.has(err.code)) {
         throw err;
       }
+      lastRefusal = err;
       ambiguousSince = trackAmbiguousRefusal(err.code, ambiguousSince, err);
     }
 
     if (Date.now() >= deadline) {
-      throw new Error(`Timed out after ${timeoutMs}ms waiting for lock: ${lockPath}`);
+      throw lockTimeoutError(timeoutMs, lockPath, lastRefusal);
     }
 
     if (await isStale(lockPath, staleMs)) {
-      // The holder crashed without releasing. Reclaim the abandoned
-      // lock with an atomic rename: rename(2) fails with ENOENT once
-      // another waiter has already reclaimed it, so exactly one waiter
-      // wins and no waiter can delete a freshly created lock.
-      const reclaimPath = `${lockPath}.reclaim-${token}`;
-      try {
-        await fs.rename(lockPath, reclaimPath);
-      } catch (err) {
-        if (isNodeError(err) && err.code === 'ENOENT') {
-          // Another waiter reclaimed the stale lock first: retry now.
-          continue;
-        }
-        if (isNodeError(err) && CONTENTION_ERROR_CODES.has(err.code)) {
-          // The name is still being deleted or held; let it settle
-          // instead of spinning through the next create attempt.
-          await sleep(retryDelayMs + Math.floor(Math.random() * retryDelayMs));
-          continue;
-        }
-        throw err;
-      }
-      await fs.unlink(reclaimPath).catch(() => {});
-      continue;
+      lastRefusal = (await reclaimStaleLock(lockPath, token)) ?? lastRefusal;
     }
 
+    // Every failed attempt waits, so no branch can spin on a refusal.
     await sleep(retryDelayMs + Math.floor(Math.random() * retryDelayMs));
   }
 }
