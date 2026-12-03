@@ -34,3 +34,12 @@ Scenario: A server without a description does not stop the router
   Then the "get_tool_schema" description contains the bullet "- stdio-mock (6 tools)"
   And that bullet has no description after the tool count
   And the description lists no tool names
+
+@TC-STARTUP-5
+Scenario: An unwritable credentials store does not stop the router
+  Given I added the streamable-http mock server with "pnpm qa:router add http-mock --description 'QA streamable-http mock' http://mock-mcp-http:3100/mcp"
+  And I replaced the credentials store with a directory with "rm -f qa/home/credentials.json && mkdir qa/home/credentials.json"
+  When I list the router tools with "pnpm qa:probe --list"
+  Then the output lists exactly "get_tool_schema" and "invoke_tool"
+  And the "get_tool_schema" description contains the bullet "- http-mock (7 tools) - QA streamable-http mock"
+  And I removed the credentials store directory with "rmdir qa/home/credentials.json"

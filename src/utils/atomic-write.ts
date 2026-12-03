@@ -1,12 +1,5 @@
 import * as fs from 'node:fs/promises';
-
-/**
- * Error codes a rename returns when the target is briefly held open by
- * another process (a scanner, a backup agent, or a process that has just
- * released the name). On Windows this is how a momentarily locked file
- * looks: EPERM or EACCES rather than a wait, plus EBUSY for a scanner.
- */
-const TRANSIENT_RENAME_ERROR_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+import { isNodeError, sleep, TRANSIENT_FS_ERROR_CODES } from './fs-retry.js';
 
 /** Total time (ms) to keep retrying a transiently refused rename. */
 const RENAME_RETRY_BUDGET_MS = 2_000;
@@ -36,22 +29,12 @@ async function renameWithRetry(tempPath: string, filePath: string): Promise<void
       await fs.rename(tempPath, filePath);
       return;
     } catch (err) {
-      const code = err instanceof Error ? (err as NodeJS.ErrnoException).code : undefined;
-      if (!code || !TRANSIENT_RENAME_ERROR_CODES.has(code) || Date.now() >= deadline) {
+      if (!isNodeError(err) || !TRANSIENT_FS_ERROR_CODES.has(err.code) || Date.now() >= deadline) {
         throw err;
       }
     }
     await sleep(RENAME_RETRY_DELAY_MS);
   }
-}
-
-/**
- * Waits for the given number of milliseconds.
- *
- * @param ms - Delay in milliseconds.
- */
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**

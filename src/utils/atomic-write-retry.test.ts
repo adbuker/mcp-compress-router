@@ -29,6 +29,8 @@ describe('atomicWriteFile transient rename failures', () => {
   beforeEach(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'atomic-write-retry-test-'));
     filePath = path.join(tmpDir, 'target.json');
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(fs.rename).mockImplementation(actual.rename);
     vi.clearAllMocks();
   });
 
@@ -66,4 +68,15 @@ describe('atomicWriteFile transient rename failures', () => {
     const leftovers = (await fs.readdir(tmpDir)).filter((name) => name.includes('.tmp-'));
     expect(leftovers).toEqual([]);
   });
+
+  it('rejects with the original error once the retry budget is spent', async () => {
+    // A permanently refused rename must fail with its own errno and
+    // leave no temporary file behind, not retry forever.
+    vi.mocked(fs.rename).mockRejectedValue(nodeError('EPERM'));
+
+    await expect(atomicWriteFile(filePath, 'content')).rejects.toThrow(/EPERM/);
+
+    const leftovers = (await fs.readdir(tmpDir)).filter((name) => name.includes('.tmp-'));
+    expect(leftovers).toEqual([]);
+  }, 10_000);
 });
