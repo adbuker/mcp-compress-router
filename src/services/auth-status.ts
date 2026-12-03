@@ -114,7 +114,10 @@ function hasAuthorizationHeader(headers?: Record<string, string>): boolean {
  * the entry instead of being overwritten by a stale snapshot. Each
  * entry's server-URL binding is backfilled from the probed server when it
  * has none yet; an existing binding is preserved so a URL change never
- * re-binds old credentials to the new server.
+ * re-binds old credentials to the new server. A cache write that fails
+ * (for example, the file is momentarily locked on Windows) is logged and
+ * skipped: this cache only feeds the `list` command, so it must never
+ * abort startup.
  *
  * @param configPath - Absolute path to the mcp.json file.
  * @param servers - Typed downstream server configs.
@@ -141,20 +144,31 @@ export async function persistAuthRequirements(
   // Each entry is updated from its current on-disk state under the
   // credentials lock, preserving anything written in the meantime.
   for (const { name, requirement, serverUrl } of results) {
-    await mutateCredentials(
-      configPath,
-      name,
-      (current) => {
-        const boundUrl = resolveBindingUrl(current, serverUrl);
-        return {
-          ...current,
-          ...(boundUrl !== undefined ? { serverUrl: boundUrl } : {}),
-          authRequirement: requirement,
-          checkedAt,
-        };
-      },
-      logger,
-    );
+    try {
+      await mutateCredentials(
+        configPath,
+        name,
+        (current) => {
+          const boundUrl = resolveBindingUrl(current, serverUrl);
+          return {
+            ...current,
+            ...(boundUrl !== undefined ? { serverUrl: boundUrl } : {}),
+            authRequirement: requirement,
+            checkedAt,
+          };
+        },
+        logger,
+      );
+    } catch (err) {
+      // This cache only feeds the `list` command's auth column, so a
+      // failed write MUST NOT abort startup and take every downstream
+      // server down with it. A damaged store still surfaces when the
+      // tokens are read for an actual request.
+      logger.warn(`Failed to cache auth requirement for "${name}"`, {
+        server: name,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   logger.debug('Cached auth requirements', {

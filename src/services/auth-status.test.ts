@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import type { AddressInfo } from 'node:net';
 import * as http from 'node:http';
 import * as fs from 'node:fs/promises';
@@ -291,5 +291,27 @@ describe('persistAuthRequirements', () => {
 
     const store = await readCredentials(configPath);
     expect(store['auth-fixture']?.serverUrl).toBe(authFixture.url + '/');
+  });
+
+  it('does not throw when the credentials store cannot be written', async () => {
+    // A directory in place of credentials.json makes every store access
+    // fail; the cache refresh must log it and let startup continue.
+    await fs.mkdir(path.join(tmpDir, 'credentials.json'));
+
+    const messages: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: unknown) => {
+      messages.push(typeof chunk === 'string' ? chunk : String(chunk));
+      return true;
+    }) as typeof process.stderr.write);
+
+    try {
+      await expect(
+        persistAuthRequirements(configPath, [fixtureServer()], new Logger('warn')),
+      ).resolves.toBeUndefined();
+    } finally {
+      stderrSpy.mockRestore();
+    }
+
+    expect(messages.some((m) => m.includes('Failed to cache auth requirement'))).toBe(true);
   });
 });

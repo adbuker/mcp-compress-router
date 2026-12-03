@@ -31,9 +31,22 @@ const DEFAULT_STALE_MS = 10_000;
 const DEFAULT_RETRY_DELAY_MS = 25;
 
 /**
+ * Error codes from creating the exclusive lock file that mean "another
+ * holder owns the lock, or is releasing it right now" rather than
+ * "locking is impossible".
+ *
+ * POSIX reports the first case as EEXIST. Windows reports the name of a
+ * file that is still being deleted (the previous holder released the
+ * lock between the failed create and this attempt) as EPERM or EACCES,
+ * and a concurrent file scanner can produce EBUSY; retrying all of them
+ * keeps a transient condition from becoming a fatal startup error.
+ */
+const CONTENTION_ERROR_CODES = new Set(['EEXIST', 'EPERM', 'EACCES', 'EBUSY']);
+
+/**
  * Type guard for Node.js system errors that carry a `code` property.
  */
-function isNodeError(err: unknown): err is NodeJS.ErrnoException {
+function isNodeError(err: unknown): err is NodeJS.ErrnoException & { code: string } {
   return err instanceof Error && typeof (err as NodeJS.ErrnoException).code === 'string';
 }
 
@@ -89,7 +102,9 @@ export async function withFileLock<T>(
 
 /**
  * Creates the lock file, retrying with jittered delays until the timeout
- * elapses. An existing lock whose mtime is older than `staleMs` is
+ * elapses. A create that the OS refuses because the lock is taken or
+ * mid-deletion (EEXIST, or EPERM/EACCES/EBUSY on Windows) is retried the
+ * same way. An existing lock whose mtime is older than `staleMs` is
  * reclaimed and retried immediately: the stale file is atomically
  * renamed to a unique per-attempt path before removal, so when several
  * waiters observe the same abandoned lock exactly one rename succeeds
@@ -121,7 +136,7 @@ async function acquireLock(
       }
       return token;
     } catch (err) {
-      if (!isNodeError(err) || err.code !== 'EEXIST') {
+      if (!isNodeError(err) || !CONTENTION_ERROR_CODES.has(err.code)) {
         throw err;
       }
     }
@@ -139,8 +154,9 @@ async function acquireLock(
       try {
         await fs.rename(lockPath, reclaimPath);
       } catch (err) {
-        if (isNodeError(err) && err.code === 'ENOENT') {
-          // Another waiter reclaimed the stale lock first; retry now.
+        if (isNodeError(err) && (err.code === 'ENOENT' || CONTENTION_ERROR_CODES.has(err.code))) {
+          // Another waiter reclaimed the stale lock first, or the file
+          // is still being deleted: retry now.
           continue;
         }
         throw err;
@@ -169,6 +185,11 @@ async function isStale(lockPath: string, staleMs: number): Promise<boolean> {
   } catch (err) {
     if (isNodeError(err) && err.code === 'ENOENT') {
       return true;
+    }
+    if (isNodeError(err) && CONTENTION_ERROR_CODES.has(err.code)) {
+      // The lock is mid-deletion and cannot be inspected. Treat it as
+      // live: the caller sleeps and retries instead of failing.
+      return false;
     }
     throw err;
   }
